@@ -1243,7 +1243,33 @@ class DesktopAppGraph(
             },
             awaitRunFinished = {
                 labyrinthEntryRecognitionSession.state.first { it.running }
-                val final = labyrinthEntryRecognitionSession.state.first { !it.running }
+                var final = labyrinthEntryRecognitionSession.state.first { !it.running }
+                // 看门狗：识别类停机（如未知页面超时）且游戏客户端已不在前台时，
+                // 自动冷启动客户端并接管当前对局继续执行，避免模拟器卡死/游戏崩溃后干等。
+                var watchdogAttempts = 0
+                while (watchdogAttempts < 2 &&
+                    final.routeProgress?.complete != true &&
+                    final.message?.contains("未知页面超过限定时间") == true
+                ) {
+                    val target = gamePackageName ?: break
+                    if (device.foregroundPackage == target) break
+                    if (!device.launch(target)) break
+                    val deadline = System.currentTimeMillis() + LABYRINTH_WATCHDOG_RELAUNCH_TIMEOUT_MILLIS
+                    while (System.currentTimeMillis() < deadline && device.foregroundPackage != target) {
+                        kotlinx.coroutines.delay(1_000)
+                    }
+                    if (device.foregroundPackage != target) break
+                    val watchdogAccountId = labyrinthController.uiState.value.selectedAccount?.id ?: break
+                    if (labyrinthEntryRecognitionSession.startAutomation(watchdogAccountId) is
+                        LabyrinthEntryRecognitionStartResult.Started
+                    ) {
+                        labyrinthEntryRecognitionSession.state.first { it.running }
+                        final = labyrinthEntryRecognitionSession.state.first { !it.running }
+                        watchdogAttempts++
+                    } else {
+                        break
+                    }
+                }
                 if (final.routeProgress?.complete == true) {
                     LabyrinthAutoRunRoundOutcome.Completed
                 } else {
@@ -1558,6 +1584,7 @@ class DesktopAppGraph(
         const val APP_LOG_TAG = "LandosolToolbox"
         const val CLIENT_LOG_TAG = "LandosolClient"
         const val DATABASE_UPDATE_LOG_TAG = "LabyrinthCnDatabase"
+        const val LABYRINTH_WATCHDOG_RELAUNCH_TIMEOUT_MILLIS = 45_000L
 
             const val NO_GAME_CLIENT_SENTINEL = "com.landosol.toolbox.no-game-client"
             @Suppress("unused")
